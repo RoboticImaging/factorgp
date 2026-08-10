@@ -2,3 +2,4 @@ venv/
 figs/
 *.pyc
 results/
+*.png
