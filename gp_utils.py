@@ -53,9 +53,13 @@ class StandardScaler:
     def __init__(self, values, expected_scale=None):
         if values.ndim != 2:
             raise ValueError("values.shape=(num_samples, num_dims)")
+        if values.shape[0] == 0:
+            raise ValueError(
+                "StandardScaler got an empty array."
+            )
         self.mean  = values.mean(axis=0, keepdims=True)
         self.scale = values.std(axis=0, keepdims=True)
-        zero_dims = self.scale <= 0.0
+        zero_dims = ~np.isfinite(self.scale) | (self.scale <= 0.0)
         if np.any(zero_dims):
             fallback = (float(expected_scale) if expected_scale is not None
                         else np.maximum(np.abs(self.mean), 1.0))

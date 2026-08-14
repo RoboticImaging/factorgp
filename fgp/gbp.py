@@ -8,7 +8,7 @@ from scipy.sparse import lil_matrix, eye
 class FactorGP:
     """
     FactorGP class. For regression of scalar functions only.
-    
+
     Attributes:
         var_nodes (list)        : list of VariableNode objects
         factor_nodes (list)     : list of FactorNode objects
@@ -21,7 +21,7 @@ class FactorGP:
         self.h = h
         self.joint_belief = None     # stores η and Λ
         self.var_index_map = {}      # var_id -> row index in joint Λ/η
-        self._next_index = 0  
+        self._next_index = 0
 
     def add_var_node(self, id, x_loc, adj_list=None, prior_eta=None, prior_lam=None):
         if prior_eta is None:
@@ -68,6 +68,24 @@ class FactorGP:
             for factor_id in adj_list:
                 factor = self.get_factor_from_id(factor_id)
                 factor.adj_list.append(id)
+
+    def init_from_canonical(self, inducing_xs, eta, lam, prior_lam_diag=None):
+        n = len(inducing_xs)
+        if prior_lam_diag is None:
+            prior_lam_diag = np.zeros(n)
+
+        self.var_nodes     = {}
+        self.var_index_map = {}
+        for i in range(n):
+            self.var_nodes[i] = VariableNode(
+                id=i,
+                x_loc=inducing_xs[i],
+                prior_eta=np.zeros((1, 1)),
+                prior_lam=np.array([[prior_lam_diag[i]]]),
+            )
+            self.var_index_map[i] = i
+        self._next_index  = n
+        self.joint_belief = Gaussian(eta, lam)
 
     def add_data_factor(self, z, x, adj_list, jac, msmt_cov):
         m = jac.shape[0]
@@ -121,8 +139,8 @@ class FactorGP:
         lam_block = lil_matrix(prior_lam)
         self.joint_belief.lam[np.ix_(indices, indices)] += lam_block
         self.joint_belief.eta[indices] += prior_eta
-    
-    
+
+
     def remove_factor(self, id):
         """
         Removes a factor from the graph
@@ -136,7 +154,7 @@ class FactorGP:
             if var is not None:
                 var.adj_list.remove(id)
                 del var.messages[id]
-        
+
     def query(self, x_query, pre_W=None):
 
         M, d = x_query.shape
@@ -153,9 +171,9 @@ class FactorGP:
                 W[i, nearest[i,1]] = w[i]
 
             W = W.tocsr()
-        
+
         elif pre_W is not None:
-            W = pre_W 
+            W = pre_W
 
         else:
             W = fd_interpolate(
@@ -185,12 +203,12 @@ class FactorGP:
         predictive_mean = W @ mu
 
         # covariance: $W \Lambda^{-1} W^T$
-        WT = W.transpose()          
-        X = lu.solve(WT.toarray()) 
+        WT = W.transpose()
+        X = lu.solve(WT.toarray())
         predictive_cov = W @ X
 
         return predictive_mean, predictive_cov
-    
+
     def get_posterior_mean(self):
         """Returns the posterior mean at all grid nodes as a 1-D (N,) array.
 
@@ -217,32 +235,32 @@ class FactorGP:
             (mean, var)
         """
         return self.joint_belief.get_moment_form()
-        
+
     def get_factor_from_id(self, id):
         """
         Returns factor node corresponding to unique id
-        
+
         Args:
             id (int) : the unique id for the node
         """
         return self.factor_nodes.get(id)
-    
+
 
     def get_variable_from_id(self, id):
         """
         Returns variable node corresonding to id
-        
+
         Args:
             id (int) : the unique id for the node
         """
         return self.var_nodes.get(id)
-    
+
     def get_connected_variable_ids(self, variable_node):
         """
         Return the ids of all variable nodes connected to the input node by a factor.
 
         Args:
-            variable_node (VariableNode) : the input variable node. 
+            variable_node (VariableNode) : the input variable node.
         """
         connected_var_ids = []
         for factor_id in variable_node.adj_list:
@@ -275,12 +293,12 @@ class VariableNode:
         self.prior_lam = prior_lam
         self.belief = Gaussian(prior_eta,
                                prior_lam)
-        
-    
+
+
     def compute_messages(self, graph):
         """
         Compute the variable to factor messages for this node
-        
+
         Args:
             graph (FactorGraph) : the FactorGraph object this node belongs to.
         """
@@ -291,7 +309,7 @@ class VariableNode:
 
     def update_belief(self, graph):
         """ Update the belief stored at this variable node
-        
+
         Args:
             graph (FactorGraph) : the FactorGraph object this node belongs to.
         """
@@ -328,7 +346,7 @@ class FactorNode:
     def compute_messages(self, graph, damping=1):
         """
         Compute the messages from this factor to adjacent variable nodes
-        
+
         Args:
             graph (FactorGraph) : the FactorGraph object this factor node belongs to.
         """
@@ -338,7 +356,7 @@ class FactorNode:
         for o, id in enumerate(self.adj_list):
             product_eta = self.factor.eta.copy()
             product_lam = self.factor.lam.copy()
-            
+
             # Sum all incoming contributions from variables to this factor, except for the outgoing node
             other_idx = [i for i in range(len(self.adj_list)) if i != o]
             for no in other_idx:

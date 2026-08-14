@@ -383,11 +383,13 @@ def gaussian_entropy(std):
 
 
 class MyopicPlanning:
-    def __init__(self, task_extent, rng, num_candidates, robot):
-        self.task_extent    = task_extent
-        self.rng            = rng
-        self.num_candidates = num_candidates
-        self.robot          = robot
+    def __init__(self, task_extent, rng, num_candidates, robot,
+                 distance_weight=1.0):
+        self.task_extent     = task_extent
+        self.rng             = rng
+        self.num_candidates  = num_candidates
+        self.robot           = robot
+        self.distance_weight = distance_weight
 
     def get(self, model, num_states=1):
         while len(self.robot.sampling_locations) == 0:
@@ -411,7 +413,8 @@ class MyopicPlanning:
             if info_ptp < 1e-3 * (np.abs(info).mean() + 1e-12):
                 scores = normed_dist
             else:
-                scores = (info - info.min()) / info_ptp - normed_dist
+                scores = ((info - info.min()) / info_ptp
+                          - self.distance_weight * normed_dist)
 
             goal = candidates[np.argsort(scores)[-num_states:]]
             self.robot.goal_states.append(goal.ravel())

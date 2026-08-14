@@ -15,7 +15,7 @@ def draw_field(ax, Xt, Yt, Z, vmin=None, vmax=None,
                cmap='viridis', x_train=None, y_train=None, fig=None):
     '''
     Draws 2D spatial field. Optionally plot training data / sample locations
-    
+
     Args:
         ax   (matplotlib.axes) : axes to draw on
         Xt   (np.array)        : x-coordinates in meshgrid format (N, N)
@@ -68,7 +68,7 @@ def draw_hard_graph(ax, ind, edges, pi_mean, threshold=0.5):
 
 def draw_soft_graph(ax, ind, edges, pi_mean, pi_std, fig=None):
     """
-    Edges coloured by posterior inclusion probability. 
+    Edges coloured by posterior inclusion probability.
     Variance indicated with edge width (wider is higher variance)
 
     Args:
@@ -90,7 +90,7 @@ def draw_soft_graph(ax, ind, edges, pi_mean, pi_std, fig=None):
         s  = float(pi_std[e_idx])
         ax.plot([xi[0], xj[0]], [xi[1], xj[1]],
                 color=cmap(norm(p)),
-                lw=_ELW_CUT + (_ELW - _ELW_CUT) * p + 0.6 * sOutputs,
+                lw=_ELW_CUT + (_ELW - _ELW_CUT) * p + 0.6 * s,
                 solid_capstyle='round', zorder=3)
     ax.scatter(ind[:, 0], ind[:, 1],
                c='k', s=_NODE_S, linewidths=0, zorder=5)
@@ -100,7 +100,7 @@ def draw_soft_graph(ax, ind, edges, pi_mean, pi_std, fig=None):
         cb = fig.colorbar(sm, ax=ax, fraction=_CB_FRAC, pad=_CB_PAD)
         cb.ax.tick_params(labelsize=3.5, length=1.5, width=0.25)
         cb.outline.set_linewidth(0.25)
-        cb.set_label('$p(e_{ij}\mid\mathcal{D})$', labelpad=1.5)
+        cb.set_label(r'$p(e_{ij}\mid\mathcal{D})$', labelpad=1.5)
 
 def draw_edge_histograms(ax, inducing_pts, edges, pi_samples, pi_map,
                          n_bins=20, threshold=0.5):
