@@ -12,7 +12,10 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 import torch
 
 from gp_utils import rbf, Matern32Kernel, AK, DKLKernel, SparseGPR
-from eval_utils import compute_gradient_rmse, compute_ssim, print_results_table
+from eval_utils import (
+    compute_gradient_rmse, compute_ssim, compute_nlpd, compute_standardized_mse,
+    print_results_table,
+)
 
 from fgp.interpolate import fd_interpolate_cuts
 from fgp.graph_learning import (
@@ -739,6 +742,10 @@ rows = [dict(
             grmse = state[name]['grmse_hist'][-1],
             ssim3 = compute_ssim(step_data[name]['mu_img'], gt_img_full,
                                  data_range=_gt_data_range, win_size=3),
+            nlpd  = compute_nlpd(step_data[name]['mu_img'], step_data[name]['std_img'],
+                                 gt_img_full),
+            vmse  = compute_standardized_mse(step_data[name]['mu_img'], step_data[name]['std_img'],
+                                             gt_img_full),
         ) for name in STRATEGY_NAMES]
 print_results_table(rows, title=f"Gas diffusion  —  Final metrics  (N = {N_budget} samples)")
 

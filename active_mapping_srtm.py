@@ -29,7 +29,10 @@ from fgp.acquisition_fns import heuristic_scores
 from gpytoolbox import fd_interpolate
 
 from gp_utils import StandardScaler, Matern32Kernel, AK, DKLKernel, SparseGPR
-from eval_utils import compute_gradient_rmse, compute_ssim, print_results_table
+from eval_utils import (
+    compute_gradient_rmse, compute_ssim, compute_standardized_mse,
+    print_results_table,
+)
 
 plt.rcParams["image.origin"]        = "lower"
 plt.rcParams["image.cmap"]          = "jet"
@@ -436,7 +439,7 @@ class Evaluator:
         self.eval_outputs = sensor.sense(self.eval_inputs).reshape(-1, 1)
         self._log2pi      = np.log(2 * np.pi)
         self.rmses, self.smses, self.ssims = [], [], []
-        self.mslls, self.nlpds             = [], []
+        self.mslls, self.nlpds, self.vmses = [], [], []
 
     def eval_prediction(self, model):
         _, y_train = model.get_data()
@@ -455,8 +458,10 @@ class Evaluator:
 
         gt_2d   = self.eval_outputs.reshape(self.eval_grid)
         pred_2d = mean.reshape(self.eval_grid)
+        std_2d  = std.reshape(self.eval_grid)
         dr      = float(gt_2d.max() - gt_2d.min())
         self.ssims.append(compute_ssim(pred_2d, gt_2d, data_range=dr))
+        self.vmses.append(compute_standardized_mse(pred_2d, std_2d, gt_2d))
 
         return mean, std, error
 
@@ -582,6 +587,8 @@ def run_one(label, factory, sensor, max_samples, rng_seed):
         rmse   = evaluator.rmses[-1],
         smse   = evaluator.smses[-1],
         ssim   = evaluator.ssims[-1],
+        nlpd   = evaluator.nlpds[-1],
+        vmse   = evaluator.vmses[-1],
     )
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -603,7 +610,8 @@ def compute_extras(r):
 
 def print_table(results, extras, env_name, max_samples):
     rows = [dict(label=r['label'], rmse=r['rmse'], smse=r['smse'],
-                 grmse=ex['grmse'], ssim3=ex['ssim3'])
+                 grmse=ex['grmse'], ssim3=ex['ssim3'],
+                 nlpd=r['nlpd'], vmse=r['vmse'])
             for r, ex in zip(results, extras)]
     print_results_table(rows, title=f"{env_name}  —  Final metrics  (N = {max_samples} samples)")
 
