@@ -384,7 +384,7 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
                            snapshot_every=20,
                            verbose=True,
                            device = 'cpu',
-                           woodbury=None):
+                           woodbury=None,
                            learn_noise=True,
                            noise_lr=0.05,
                            noise_warmup_iters=20,
@@ -602,6 +602,4 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
     #     final_log_p = torch.stack([_eval_clean(particles[i])
                                 #    for i in range(n_particles)]).cpu().numpy()
 
-    if return_particles:
-        return final_pi, final_kappa, edges, snapshots, particles.detach(), final_noise_var
     return final_pi, final_kappa, edges, snapshots, final_noise_var

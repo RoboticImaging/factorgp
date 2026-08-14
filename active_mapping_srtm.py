@@ -172,7 +172,7 @@ class FGPModel:
                 verbose        = verbose,
                 device         = 'cpu',
             )
-            final_pi, final_kappa, edges, snapshots = result
+            final_pi, final_kappa, edges, snapshots, opt_noise_var = result
             arg_max = int(np.argmax(snapshots[-1][-1]))
             self._cached_edges     = edges
             self._cached_pi        = final_pi[arg_max]
@@ -181,6 +181,7 @@ class FGPModel:
             self._cached_all_pi    = final_pi
             self._cached_all_kappa = final_kappa
             self._last_graph_learn_n = n
+            self._noise_var = opt_noise_var
 
         self._fgp = build_fgp_from_pi(
             inducing_xs    = self._inducing_xs,
