@@ -1,13 +1,17 @@
 import numpy as np
 import torch
 from torch.func import vmap, grad_and_value
+from scipy.sparse import coo_matrix, diags
 from fgp.interpolate import fd_interpolate_cuts
 from fgp.gbp import FactorGP
+
+_DATA_FACTOR_JITTER = 1e-8
+_NODE0_PRIOR_LAM = 1e-10
 
 def build_fgp_full(inducing_xs, train_xs, train_zs, kappa_sq,
                    h, noise_var=0.01):
     """Builds a fully connected 4-grid factor graph
-    
+
     Args:
         inducing_xs (np.array) : (n,d) array of inducing point locations (grid nodes)
         train_xs (np.array)    : (m,d) array of training data locations
@@ -15,7 +19,7 @@ def build_fgp_full(inducing_xs, train_xs, train_zs, kappa_sq,
         kappa_sq (float)       : inverse 'lengthscale' of the approximated Matern kernel
         h (float)              : grid spacing
         noise_var (float)      : measurement noise variance
-    
+
     Returns:
         fgp (FactorGP)         : Factor GP object
     """
@@ -30,7 +34,7 @@ def build_fgp_full(inducing_xs, train_xs, train_zs, kappa_sq,
                          prior_eta=np.zeros((1,1)) if i == 0 else None,
                          prior_lam=np.array([[1e-10]]) if i == 0 else None
                          )
-        
+
     for (i, j) in edges:
         lam = np.array([[a/(2**d), -1.], [-1., a/(2**d)]]) / h**2
         fgp.add_gp_factor(factor_id,
@@ -83,51 +87,61 @@ def build_fgp_from_pi(inducing_xs, train_xs, train_zs, kappa_sq, grid_size,
     """
     nx = grid_size[0]
     ny = grid_size[1]
-    d = len(grid_size)
-    fgp = FactorGP(h=h)
-    factor_id = 0
-    for i, x in enumerate(inducing_xs):
-        fgp.add_var_node(i,
-                         x,
-                         prior_eta=np.zeros((1,1)) if i == 0 else None,
-                         prior_lam=np.array([[1e-10]]) if i == 0 else None)
-        
-    for e_idx, (i, j) in enumerate(edges):
-        if pi_mean[e_idx] >= threshold:
-            a = kappa_sq[e_idx] * h**2 + 2 * d
-            lam = np.array([[a/(2**d), -1.], [-1., a/(2**d)]]) / h**2
-            fgp.add_gp_factor(factor_id,
-                              np.zeros((2,1)),
-                              lam,
-                              [i, j]
-                              )
-        factor_id += 1
+    d  = len(grid_size)
+    n_nodes = len(inducing_xs)
+    pi_mean = np.asarray(pi_mean)
+
+    keep = pi_mean >= threshold
+    ei   = np.fromiter((e[0] for e in edges), dtype=np.int64, count=len(edges))
+    ej   = np.fromiter((e[1] for e in edges), dtype=np.int64, count=len(edges))
+
+    a      = np.asarray(kappa_sq, dtype=np.float64) * h**2 + 2 * d
+    diag_c = (a / (2**d)) / h**2
+    off_c  = 1.0 / h**2
+
+    ki, kj, kd = ei[keep], ej[keep], diag_c[keep]
+    n_keep     = ki.size
+
+    rows = np.concatenate([ki, kj, ki, kj, [0]])
+    cols = np.concatenate([ki, kj, kj, ki, [0]])
+    vals = np.concatenate([kd, kd,
+                           np.full(n_keep, -off_c), np.full(n_keep, -off_c),
+                           [_NODE0_PRIOR_LAM]])
+    lam = coo_matrix((vals, (rows, cols)),
+                     shape=(n_nodes, n_nodes)).tocsr()
+
+    n_obs = len(train_xs)
+    noise_per_obs = np.broadcast_to(
+        np.asarray(noise_var, dtype=np.float64).ravel(), (n_obs,))
 
     edges_after = [edges[i] for i in range(len(edges)) if pi_mean[i] > threshold]
-    for i, tx in enumerate(train_xs):
-        x_obs = tx.reshape(1, -1)
-        W_sp  = fd_interpolate_cuts(x_obs,
-                                    np.array([nx, ny]),
-                                    h,
-                                    edges,
-                                    edges_after
-                                    )
-        fgp.add_data_factor(z=train_zs[i],
-                            x=x_obs,
-                            adj_list=W_sp.indices,
-                            jac=W_sp.data.reshape(-1, 1),
-                            msmt_cov=noise_var
-                            )
-        factor_id += 1
+
+    eta = np.zeros((n_nodes, 1))
+    if n_obs:
+        W = fd_interpolate_cuts(np.asarray(train_xs), [nx, ny], h,
+                                edges, edges_after).tocsr()
+        inv_noise = diags(1.0 / noise_per_obs)
+        lam = lam + (W.T @ inv_noise @ W)
+        eta = np.asarray(W.T @ (np.asarray(train_zs).reshape(-1, 1)
+                                / noise_per_obs[:, None]))
+
+        touch = np.bincount(W.indices, minlength=n_nodes)
+        lam   = lam + diags(_DATA_FACTOR_JITTER * touch)
+
+    prior_lam_diag    = np.zeros(n_nodes)
+    prior_lam_diag[0] = _NODE0_PRIOR_LAM
+
+    fgp = FactorGP(h=h)
+    fgp.init_from_canonical(inducing_xs, eta, lam, prior_lam_diag)
     return fgp
 
 def build_candidate_edges(inducing_xs):
     """
     Builds all candidate edges, assuming a 4-connected grid
-    
+
     Args:
         inducing_xs (np.array) : (n,d) array of inducing point locations (grid nodes)
-    
+
     Returns:
         edges (list)           : list of all edges as tuples (i,j) if connecting node i to j
         nx (int)               : grid size in x
@@ -167,9 +181,9 @@ def build_Lambda(edges, pi, kappa_sq, n_nodes, h, d=2):
         n_nodes (int)             : number of nodes in the graph
         h (float)                 : grid spacing
         d (int)                   : grid dimension
-    
+
     Returns:
-        Lambda (np.array) : the precision matrix with entries weighted by edge probabilites 
+        Lambda (np.array) : the precision matrix with entries weighted by edge probabilites
 
     """
     E=len(edges)
@@ -206,19 +220,24 @@ def gmrf_log_marginal_likelihood(Lambda, W, z, noise_var=0.01):
         Lambda (torch tensor) : the precision matrix of the GMRF
         W (torch tensor)      : the interpolation matrix for training data z
         z (torch tensor)      : training data/observations
-        noise_var (float)     : measurement noise variance
+        noise_var             : measurement noise variance. A scalar applies one
+                                variance to every observation; an (M,) tensor
+                                gives each observation its own.
 
     Returns:
         log p(D|G) (see latex note eqn 24 for exact form)
     """
     M = W.shape[0]
 
+    noise_t = torch.as_tensor(noise_var, dtype=Lambda.dtype, device=Lambda.device)
+    noise_diag = (noise_t * torch.ones(M, dtype=Lambda.dtype, device=Lambda.device)
+                  if noise_t.ndim == 0 else noise_t)
+
     # cholesky_ex returns info=0 on success instead of raising, which is
     # required for per-particle failure handling inside vmap.
     L,    info_L   = torch.linalg.cholesky_ex(Lambda)
     X       = torch.cholesky_solve(W.T.contiguous(), L)
-    Sigma_y = W @ X + noise_var * torch.eye(M, dtype=Lambda.dtype,
-                                             device=Lambda.device)
+    Sigma_y = W @ X + torch.diag(noise_diag)
     L_sy, info_Lsy = torch.linalg.cholesky_ex(Sigma_y)
 
     log_det = 2.0 * L_sy.diagonal().log().sum()
@@ -230,9 +249,56 @@ def gmrf_log_marginal_likelihood(Lambda, W, z, noise_var=0.01):
     failed = (info_L != 0) | (info_Lsy != 0)
     return torch.where(failed, torch.zeros_like(result), result)
 
+def gmrf_sufficient_stats(W, z, noise_var=0.01):
+    """Precompute the data statistics the Woodbury form of the log marginal
+    likelihood needs. None of these depend on the graph, so they are computed
+    once per solve rather than per particle per SVGD iteration.
+
+    Args:
+        W (torch tensor)  : (M,N) interpolation matrix for training data z
+        z (torch tensor)  : (M,) training data/observations
+        noise_var         : scalar or (M,) measurement noise variance
+    """
+    M = W.shape[0]
+    noise_t = torch.as_tensor(noise_var, dtype=W.dtype, device=W.device)
+    noise_diag = (noise_t * torch.ones(M, dtype=W.dtype, device=W.device)
+                  if noise_t.ndim == 0 else noise_t)
+    inv = 1.0 / noise_diag
+    Wi  = W * inv.unsqueeze(1)              # D^-1 W
+    return (W.T @ Wi, Wi.T @ z, (z * inv * z).sum(),
+            noise_diag.log().sum(), M)
+
+def gmrf_log_marginal_likelihood_woodbury(Lambda, S, b, ztz, log_det_D, M):
+    """
+    Mathematically identical to gmrf_log_marginal_likelihood, but works in node
+    space (N x N) instead of observation space (M x M).
+
+    Args:
+        Lambda (torch tensor) : the precision matrix of the GMRF
+        S, b, ztz, log_det_D, M : as returned by gmrf_sufficient_stats
+
+    Returns:
+        log p(D|G)
+    """
+    # cholesky_ex returns info=0 on success instead of raising, which is
+    # required for per-particle failure handling inside vmap.
+    L_lam, info_lam = torch.linalg.cholesky_ex(Lambda)
+    L_a,   info_a   = torch.linalg.cholesky_ex(Lambda + S)
+
+    log_det = (log_det_D
+               + 2.0 * L_a.diagonal().log().sum()
+               - 2.0 * L_lam.diagonal().log().sum())
+    b_vec   = b.reshape(-1, 1)
+    alpha   = torch.cholesky_solve(b_vec, L_a)
+    quad    = ztz - (b_vec * alpha).sum()
+    result  = -0.5 * quad - 0.5 * log_det
+
+    failed = (info_lam != 0) | (info_a != 0)
+    return torch.where(failed, torch.zeros_like(result), result)
+
 def log_posterior(particle, edges, n_nodes, h,
                   z, W_t, noise_var, log_p1, log_p0,
-                  log_kappa_mean, log_kappa_std):
+                  log_kappa_mean, log_kappa_std, stats=None):
     """ Calculates the log posterior log p(G|D) given the Bernoulli prior
     and the GMRF.
 
@@ -246,6 +312,8 @@ def log_posterior(particle, edges, n_nodes, h,
         noise_var (float)        : measurement noise variance
         log_p1 (torch tensor)    : Bernoulli prior log probability of inclusion
         log_p0 (torch tensor)    : Bernoulli prior log probability of exclusion (1-log_p1)
+        stats (tuple)            : optional precomputed (S, b, ztz, log_det_D, M) from
+                                   gmrf_sufficient_stats.
 
     Returns:
         log_p (torch tensor)   : log p(G|D) = log p(D|G) + log p(G)
@@ -256,21 +324,24 @@ def log_posterior(particle, edges, n_nodes, h,
     kappa_sq = torch.exp(log_kappa_sq)
 
     Lambda = build_Lambda(edges, pi, kappa_sq, n_nodes, h)
-    log_ml = gmrf_log_marginal_likelihood(Lambda, W_t, z, noise_var)
+    if stats is None:
+        log_ml = gmrf_log_marginal_likelihood(Lambda, W_t, z, noise_var)
+    else:
+        log_ml = gmrf_log_marginal_likelihood_woodbury(Lambda, *stats)
 
     # Bernoulli prior: spike
     log_pr_spike = (pi * log_p1 + (1 - pi) * log_p0)
-    
+
     # Log normal prior: slab
     log_pr_slab = -0.5 * ((log_kappa_sq - log_kappa_mean) ** 2 / log_kappa_std**2)
     log_pr_slab -= torch.log(log_kappa_std * torch.sqrt(torch.tensor(2 * np.pi)))
 
     log_prior = (log_pr_spike + log_pr_slab).sum()
-    
+
     return log_ml + log_prior
 
 def svgd_phi(particles, log_p_grads):
-    """
+    r"""
     Calculates the SVGD optimal vector field $\phi$, uses exponential kernel
 
     Args:
@@ -293,7 +364,7 @@ def svgd_phi(particles, log_p_grads):
         grad_K = -2.0 * diff / h2 * K_mat.unsqueeze(2)           # (K, K, E)
         # first term of SVGD vector field pushes to density, k(G, \cdot)\nabla_G log_p(G|D)
         drive   = torch.einsum('li,le->ie', K_mat, log_p_grads) / K
-        # second term pushes particles apart, \nabda_G k(G, \cdot) 
+        # second term pushes particles apart, \nabda_G k(G, \cdot)
         repulse = grad_K.sum(dim=0) / K
     return drive + repulse, K_mat
 
@@ -312,7 +383,8 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
                            threshold=0.5,
                            snapshot_every=20,
                            verbose=True,
-                           device = 'cpu'):
+                           device = 'cpu',
+                           woodbury=None):
     """
     Runs SVGD to learn the posterior p(G|D) over all edges.
 
@@ -339,12 +411,16 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
         threshold (float)      : threshold on edge probability for hard inclusion
         snapshot_every (int)   : how many iterations to save SVGD progress with
         verbose (bool)         : True to print SVGD updates
-    
+        woodbury (bool)        : evaluate log p(D|G) in node space (N x N) instead of
+                                 observation space (M x M). None (default) picks whichever
+                                 is cheaper.
+
     Returns:
         final_pi (np.array)    : the final probabilities of inclusions for all particles
+        final_kappa (np.array) : the final kappa^2 for all particles
         edges (list)           : all candidate edges represented as tuples
         snapshots (list)       : snapshots of SVGD progress, (iteration, pi_mean, pi_std)
-        history (list)         : history of average log posterior values
+        particles (torch)      : only when return_particles=True
     """
     dtype  = torch.float64
     device = torch.device(device)
@@ -356,6 +432,12 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
     z   = torch.tensor(train_zs, dtype=dtype, device=device).reshape(-1)
     W   = fd_interpolate_cuts(train_xs, [nx,ny], h, edges, edges)
     W_t = torch.tensor(W.toarray(), dtype=dtype, device=device)
+
+    noise_var = torch.as_tensor(noise_var, dtype=dtype, device=device)
+
+    if woodbury is None:
+        woodbury = W_t.shape[0] > n_nodes
+    stats = gmrf_sufficient_stats(W_t, z, noise_var) if woodbury else None
 
     # prior prb of inclusion
     p1     = 1.0 / (1.0 + np.exp(-logit_init))
@@ -371,7 +453,7 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
     if verbose:
         print(f"SVGD: {n_particles} particles, {E} edges "
               f"({nx}x{ny} grid), {n_iter} iters")
-    
+
     snapshots = []
 
     def per_particle(logit_p, gumbel_k):
@@ -381,7 +463,7 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
         pc      = torch.cat([pi_st, logit_p[E:]])
         return log_posterior(pc, edges, n_nodes, h,
                              z, W_t, noise_var, log_p1, log_p0,
-                             log_kappa_mean, log_kappa_std)
+                             log_kappa_mean, log_kappa_std, stats=stats)
 
     batched = vmap(grad_and_value(per_particle))
 
@@ -400,7 +482,7 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
 
         phi, K_mat   = svgd_phi(particles, grads)
         particles    = particles + lr * phi
-            
+
 
         if (it % snapshot_every == 0 or it == n_iter - 1):
             pi_np  = torch.sigmoid(particles[:,:E]).detach().cpu().numpy()
@@ -434,4 +516,6 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
     #     final_log_p = torch.stack([_eval_clean(particles[i])
                                 #    for i in range(n_particles)]).cpu().numpy()
 
+    if return_particles:
+        return final_pi, final_kappa, edges, snapshots, particles.detach()
     return final_pi, final_kappa, edges, snapshots#, final_log_p
