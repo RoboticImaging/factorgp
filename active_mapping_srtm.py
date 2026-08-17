@@ -137,6 +137,7 @@ class FGPModel:
         self._y_scaler = StandardScaler(raw)
         self._y_train  = self._y_scaler.preprocess(raw)
         self._noise_var = noise_var / float(self._y_scaler.scale.ravel()[0]) ** 2
+        self._init_noise_var = self._noise_var
 
         self._fgp                  = None
         self._last_graph_learn_n   = 0
@@ -162,7 +163,7 @@ class FGPModel:
                 train_xs       = x_fgp,
                 train_zs       = self._y_train,
                 h              = self._h,
-                noise_var      = self._noise_var,
+                noise_var      = self._init_noise_var,
                 n_particles    = self._n_particles,
                 logit_init     = self._logit_init,
                 n_iter         = self._n_iter,
