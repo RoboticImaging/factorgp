@@ -477,8 +477,8 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
                              requires_grad=True)
     noise_opt   = torch.optim.Adam([log_noise], lr=noise_lr) if learn_noise else None
 
-    def per_particle(logit_p, gumbel_k):
-        pi_soft = torch.sigmoid((logit_p[:E] + gumbel_k) / tau)
+    def per_particle(logit_p, logistic_k):
+        pi_soft = torch.sigmoid((logit_p[:E] + logistic_k) / tau)
         pi_hard = (pi_soft > threshold).float().detach()
         pi_st   = pi_soft + (pi_hard - pi_soft).detach()
         pc      = torch.cat([pi_st, logit_p[E:]])
@@ -518,9 +518,9 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
         tau = max(tau_min, tau_init * np.exp(-tau_anneal * it))
 
         u = torch.rand(n_particles, E, dtype=dtype, device=device)
-        gumbel_noise = -torch.log(-torch.log(u + 1e-8) + 1e-8)  # (n_particles, E)
+        logistic_noise = torch.log(u + 1e-8) - torch.log1p(-u + 1e-8)  # (n_particles, E)
 
-        grads, log_p_vals = batched(particles, gumbel_noise)
+        grads, log_p_vals = batched(particles, logistic_noise)
 
         # Clip gradients — prevents large steps early when likelihood
         # gradient is steep and particles are far from the posterior
