@@ -426,27 +426,6 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
                                  is cheaper.
 
     Returns:
-        final_pi (np.array)    : the final probabilities of inclusions for all particles
-        final_kappa (np.array) : the final kappa^2 for all particles
-        edges (list)           : all candidate edges represented as tuples
-        snapshots (list)       : snapshots of SVGD progress, (iteration, pi_mean, pi_std)
-        particles (torch)      : only when return_particles=True
-        learn_noise (bool)     : if True, adapt noise_var via a decoupled M-step
-                                 interleaved with the SVGD sweep. If False,
-                                 noise_var is held fixed (previous behaviour).
-        noise_lr (float)       : Adam learning rate for the noise M-step
-        noise_warmup_iters (int) : delay (in SVGD iterations) before the first
-                                   noise update, so it isn't fit against a
-                                   still-unstable early graph posterior
-        noise_update_every (int) : do one noise M-step every this many SVGD
-                                   iterations once past the warmup
-        noise_prior_std (float)  : log-normal prior std (in log-space) around
-                                    the initial noise_var
-        noise_extra_iters (int)  : extra noise-only M-steps run *after* the
-                                   SVGD loop ends, with the final particle
-                                   ensemble held fixed.
-
-    Returns:
         final_pi (np.array)      : the final probabilities of inclusions for all particles
         final_kappa (np.array)   : the final kappa_sq per edge, per particle
         edges (list)              : all candidate edges represented as tuples
@@ -490,13 +469,13 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
 
     snapshots = []
 
-    # noise_var_t is the detached value the SVGD E-step (per_particle) sees each iteration
+    # noise_var is what the SVGD E-step (per_particle) reads; each M-step returns
+    # its updated value and the loop below rebinds it.
     # log_noise/noise_opt are the M-step's own leaf parameter + optimizer.
     log_noise_prior_mean = float(np.log(noise_var))
     log_noise = torch.tensor(log_noise_prior_mean, dtype=dtype, device=device,
                              requires_grad=True)
     noise_opt   = torch.optim.Adam([log_noise], lr=noise_lr) if learn_noise else None
-    noise_var_t = torch.tensor(noise_var, dtype=dtype, device=device)
 
     def per_particle(logit_p, gumbel_k):
         pi_soft = torch.sigmoid((logit_p[:E] + gumbel_k) / tau)
@@ -531,6 +510,9 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
         loss.backward()
         noise_opt.step()
 
+        # return current noise val for E-step
+        return torch.exp(log_noise).detach()
+
     for it in range(n_iter):
         # Anneal temperature
         tau = max(tau_min, tau_init * np.exp(-tau_anneal * it))
@@ -549,8 +531,9 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
 
         # M-step
         if learn_noise and it >= noise_warmup_iters and (it % noise_update_every == 0):
-            _noise_m_step()
-            noise_var_t = torch.exp(log_noise).detach()
+            noise_var = _noise_m_step()
+            # stats bakes noise_var in, so it has to follow the M-step
+            stats     = gmrf_sufficient_stats(W_t, z, noise_var) if woodbury else None
 
         if (it % snapshot_every == 0 or it == n_iter - 1):
             pi_np  = torch.sigmoid(particles[:,:E]).detach().cpu().numpy()
@@ -562,7 +545,7 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
             pm = pi_np.mean(axis=0)
             ps = pi_np.std(axis=0)
             snapshots.append((it, pm.copy(), ps.copy(), K_mat.cpu().numpy(),
-                             float(noise_var_t.item()),
+                             float(noise_var.item()),
                              log_p_vals.detach().cpu().numpy()))
             if verbose:
                 print(f"  iter {it:4d}  mean log p={log_p_vals.mean().item():10.3f}  "
@@ -570,26 +553,25 @@ def learn_graph_structure(inducing_xs, train_xs, train_zs, h,
                       f"mean pi={pi_np.mean():.3f}  "
                       f"mean |ml grad|: {ml_grads.abs().mean():.6f}  "
                       f"mean |prior grad|: {prior_grads.abs().mean():.6f}"
-                      + (f"  noise_var={noise_var_t.item():.4g}" if learn_noise else "")
+                      + (f"  noise_var={noise_var.item():.4g}" if learn_noise else "")
                       )
 
     # Noise-only refinement
     if learn_noise and noise_extra_iters > 0:
         _, pm_final, ps_final, K_mat_final, _, log_p_vals_final = snapshots[-1]
         for j in range(1, noise_extra_iters + 1):
-            _noise_m_step()
-            noise_var_t = torch.exp(log_noise).detach()
+            noise_var = _noise_m_step()
             it_ext = n_iter - 1 + j
             if (j % snapshot_every == 0 or j == noise_extra_iters):
                 snapshots.append((it_ext, pm_final, ps_final, K_mat_final,
-                                  float(noise_var_t.item()), log_p_vals_final))
+                                  float(noise_var.item()), log_p_vals_final))
                 if verbose:
                     print(f"  iter {it_ext:4d}  [noise-only refinement]  "
-                          f"noise_var={noise_var_t.item():.4g}")
+                          f"noise_var={noise_var.item():.4g}")
 
     final_pi = torch.sigmoid(particles[:,:E]).detach().cpu().numpy()
     final_kappa = torch.exp(particles[:,E:]).detach().cpu().numpy()
-    final_noise_var = float(torch.exp(log_noise).detach().item()) if learn_noise else float(noise_var)
+    final_noise_var = float(noise_var)
 
     # def _eval_clean(logit_p):
     #     pi_hard = (logit_p[:E].sigmoid() > threshold).double()
